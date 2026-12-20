@@ -1,0 +1,4 @@
+node_modules/
+bb-data/
+*.log
+.DS_Store

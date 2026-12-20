@@ -1,79 +1,58 @@
-# dsh-go-browse-use
+# dsh-go-browse-use-skill
+
+A browser bridge for your **phone**, delivered as an **agent skill + CLI**: the bridge lives only while a command runs — connect on demand, release the port when done. The browser extension is untouched.
+
+Works with any agent (Claude Code, Codex, dsh, …). The original DSH plugin form is kept under `plugin/`, the extension under `extensions/`.
 
 [中文](README.md)
 
-A browser bridge for dsh-go (DeepSeek Harness on mobile). It lets an AI assistant in dsh-go read and operate the browser on your device: read pages, extract links, take screenshots, click buttons, and fill forms.
-
-The plugin runs a bridge service in the dsh-go engine and registers the `browser` tool. The browser extensions execute commands inside Firefox and Chromium-based browsers. Both parts are required.
-
 ## Components
 
-| Component | Version | Distribution |
+A browser extension (already on Firefox / Chromium stores) plus the bridge core and skill assets in this repo:
+
+| Part | Location | Notes |
 |---|---|---|
-| Plugin (engine side) | 1.13.0 | npm `dsh-go-browse-use`; offline package in `plugin/dsh-go-browse-use-1.13.0.tgz` |
-| Firefox extension | 1.15.0 | Firefox Add-ons; packages in `extensions/` |
-| Chromium extension | 1.15.0 | Edge Add-ons; packages in `extensions/` |
+| Browser extension | `extensions/` (install from Firefox/Edge stores) | Executes commands in the phone's browser and reports results. **Not modified** |
+| Bridge core | `skill/bridge.cjs` (byte-identical to the one inside the plugin tgz) | HTTP service on port 8790: pairing tokens, command queue, redacted results |
+| Skill delivery | `skill/` | Load on demand by any agent; one CLI invocation per command, bridge created and torn down with it |
+| DSH plugin form | `plugin/dsh-go-browse-use-1.13.0.tgz` | The original form: in-engine persistent bridge + `browser` tool + panel |
 
-Plugin details (`package.json` in the 1.13.0 package):
-- `dsh.bundle`: `patch: ./cordis.patch.yml`
-- `dshGo`: `v: 1`, `minApp: 1.3.0`
-- Supported dsh: `>=0.2.1-rc.2 <0.3.0-0`
-- License: MIT
+## How it works
 
-## Installation
+The extension and bridge speak a long-polling protocol:
 
-### 1. Install the plugin
+```
+Agent ──stdio──> skill/cli.js ──HTTP──> bridge:8790 <──poll── phone browser extension
+```
 
-Search for “浏览器桥接” in the dsh plugin market, or run:
+- Install the extension once and pair it (a 6-digit code exchanged for a token, no auth needed)
+- The extension polls the bridge for commands; the bridge hands results back after redaction (cookies return metadata only, >2KB content spilled to disk)
+- Tokens expire and reconnect automatically — pairing is only needed once
+
+## Skill usage
+
+For Claude Code:
 
 ```bash
-dsh plugin --profile web add dsh-go-browse-use
+mkdir -p ~/.claude/skills/dsh-go-browse-use && cp -r skill/* ~/.claude/skills/dsh-go-browse-use/
 ```
 
-Restart the engine after installation.
+For Codex and other agents: treat `skill/SKILL.md` as the manual and `skill/cli.js` as the tool. Overridable via `BB_PORT` / `BB_DATA_DIR`.
 
-### 2. Install the browser extension
-
-The extension is already published in Firefox Add-ons and Edge Add-ons. Search for `dsh-go-browse-use` and install it.
-
-Chrome for Android does not support extensions. Packages in [Releases](https://github.com/YOUNG-FELIX/dsh-go-browse-use/releases/latest) are available for direct installation.
-
-### 3. Pair the extension
-
-1. Open the plugin panel in the engine (Plugin → Browser Bridge) and select “Open Bridge”, or run `browser({ action: 'on' })`.
-2. Read the 6-digit pairing code from the panel (valid for 10 minutes, one-time use), or run `browser({ action: 'paircode' })`.
-3. Click the extension icon in the browser, open the status page, and enter the code.
-4. The extension reconnects automatically afterwards; pairing is only required once.
-
-Each installation exchanges its own pairing code for an independent token pair, stored locally in the browser. Revoking one token does not affect others.
-
-## Bridge
-
-- Local endpoint: `127.0.0.1:8790`
-- The bridge is off by default and does not run persistently. Closing it releases the port immediately.
-- State is stored in `$DSH_HOME/dsh-go/browser-bridge/enabled.json` and persists across engine restarts.
-
-## Usage
-
-```js
-browser({ action: 'tabs' })
-browser({ action: 'text', tab: '3' })
-browser({ action: 'snapshot' })              // list of interactive elements, with aria-ref
-browser({ action: 'click', selector: 'aria-ref=e3' })
-browser({ action: 'goto', url: 'https://example.com' })
-browser({ action: 'shot' })
+```bash
+node ~/.claude/skills/dsh-go-browse-use/cli.js '{"action":"status"}'
+node ~/.claude/skills/dsh-go-browse-use/cli.js '{"action":"goto","url":"https://...","waitUntil":"load"}'
+node ~/.claude/skills/dsh-go-browse-use/cli.js '{"action":"off"}'          # close the bridge, release the port
 ```
 
-`snapshot` returns only interactive elements and their refs. Subsequent `click`, `fill`, and `wait` calls address elements by `aria-ref=eN`, without sending full page HTML or screenshots.
+The first command auto-starts a persistent keeper holding the bridge (TTL defaults to 12h, `keep --ttl=30m` overrides); every later command hits the hot bridge instantly — the extension's long poll never drops, matching the DSH plugin's stable connection. `off` closes it. Actions, arguments, wake-on-suspend and navigation probe match the DSH plugin form exactly.
 
 ## Security
 
-- Since 1.13.0, commands execute without an approval prompt.
-- The extension returns only metadata for cookies; cookie values stay in the browser.
-- The bridge stores cookies with mode `0600` and redacts page content and diagnostic logs when forwarding.
-- `cookies.get` returns `{name, length, fp, domain, path, secure, httpOnly, sameSite, session, expirationDate}` and does not include `value`. Cookie values are only written to disk via `cookies.jar` and are not sent to the model.
-
-For implementation details and the changelog for 1.8.0–1.15.0, see the `README.md` inside `plugin/dsh-go-browse-use-1.13.0.tgz`.
+- Cookie values never leave the bridge process (spilled to disk with mode `0600`; only metadata returns)
+- Page bodies over 2KB go to disk with a summary path instead of the context (`file=true` forces full spill)
+- Non-extension origins (moz/chrome-extension://) are rejected outright — web pages can't reach the bridge
+- eval/raw — anything that could bypass redaction — is treated as ask-every-time by design
 
 ## License
 

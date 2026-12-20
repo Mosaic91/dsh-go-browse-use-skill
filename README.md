@@ -1,79 +1,58 @@
-# dsh-go-browse-use
+# dsh-go-browse-use-skill
+
+在一台手机上驱动的浏览器驱动桥：**skill + CLI**，连接开启后桥常驻稳定（与 DSH 插件对齐），扩展零改动。
+
+任意 Agent（Claude Code、Codex、dsh……）都能用。原有 DSH 插件形态保留在 `plugin/`，扩展保留在 `extensions/`。
 
 [English](README.en.md)
 
-dsh-go（手机上的 DeepSeek Harness）的浏览器桥接插件。让 dsh-go 里的 AI 直接驱动设备上的浏览器：读取页面、提取链接、截图、点击按钮、填写表单。
+## 组成
 
-插件在 dsh-go 引擎内运行桥接服务，并注册 `browser` 工具；浏览器扩展在 Firefox 与 Chromium 系浏览器内执行命令。两部分均需安装。
+一个手机浏览器扩展（已发布 Firefox / Chromium 商店）+ 本仓库的桥接核心与 skill 交付物：
 
-## 组件
-
-| 组件 | 版本 | 分发方式 |
+| 部分 | 位置 | 说明 |
 |---|---|---|
-| 插件（引擎侧） | 1.13.0 | npm `dsh-go-browse-use`；离线包见 `plugin/dsh-go-browse-use-1.13.0.tgz` |
-| Firefox 扩展 | 1.15.0 | Firefox Add-ons；安装包见 `extensions/` |
-| Chromium 扩展 | 1.15.0 | Edge Add-ons；安装包见 `extensions/` |
+| 浏览器扩展 | `extensions/`（Firefox/Edge 商店直装） | 在手机浏览器里执行命令、回报结果。**不修改** |
+| 桥接核心 | `skill/bridge.cjs`（与插件 tgz 内逐字节一致） | 8790 端口 HTTP 服务：配对令牌、命令队列、结果脱敏落盘 |
+| Skill 交付物 | `skill/` | Agent 按需加载；首次命令自动起常驻桥，之后秒达，off 关闭 |
+| DSH 插件版 | `plugin/dsh-go-browse-use-1.13.0.tgz` | 原有形态：引擎内常驻桥 + `browser` 工具 + 面板 |
 
-插件信息（以 1.13.0 包内 `package.json` 为准）：
-- `dsh.bundle`：`patch: ./cordis.patch.yml`
-- `dshGo`：`v: 1`，`minApp: 1.3.0`
-- 适用 dsh：`>=0.2.1-rc.2 <0.3.0-0`
-- 许可证：MIT
+## 工作原理
 
-## 安装
+扩展与桥之间是长轮询协议：
 
-### 1. 安装插件
+```
+Agent ──stdio──> skill/cli.js ──HTTP──> bridge:8790 <──轮询── 手机浏览器扩展
+```
 
-在 dsh 插件市场搜索「浏览器桥接」，或执行：
+- 扩展装上并配对一次（10 位配对码，免鉴权一次换令牌）
+- 扩展轮询桥取命令，桥把结果脱敏（cookie 只回元数据、>2KB 落盘）回传给 Agent
+- 令牌过期自动重连，无需再次配对
+
+## Skill 用法
+
+安装到 Claude Code：
 
 ```bash
-dsh plugin --profile web add dsh-go-browse-use
+mkdir -p ~/.claude/skills/dsh-go-browse-use && cp -r skill/* ~/.claude/skills/dsh-go-browse-use/
 ```
 
-安装后重启引擎。
+Codex 等其它 Agent：把 `skill/SKILL.md` 当手册，`skill/cli.js` 当工具调用即可（env `BB_PORT`/`BB_DATA_DIR` 可覆盖）。
 
-### 2. 安装浏览器扩展
-
-扩展已上传至 Firefox Add-ons 与 Edge Add-ons，直接搜索 `dsh-go-browse-use` 安装即可。
-
-Chrome 安卓版不支持扩展。本仓库 [Releases](https://github.com/YOUNG-FELIX/dsh-go-browse-use/releases/latest) 中的安装包可用于直接安装。
-
-### 3. 配对扩展
-
-1. 在引擎内打开插件面板（插件 → 浏览器桥接），点击「打开桥接」，或执行 `browser({ action: 'on' })`。
-2. 读取面板中的 6 位配对码（10 分钟有效，一次性），或执行 `browser({ action: 'paircode' })`。
-3. 点击浏览器中的扩展图标，打开状态页，输入配对码。
-4. 配对成功后自动重连，此后无需再次配对。
-
-每个安装实例使用各自的配对码换取一对独立令牌，令牌保存在浏览器本地。吊销其中一个不影响其他实例。
-
-## 桥接
-
-- 本地端点：`127.0.0.1:8790`
-- 桥接默认关闭，不常驻运行。关闭后立即释放端口。
-- 状态保存在 `$DSH_HOME/dsh-go/browser-bridge/enabled.json`，引擎重启后保持。
-
-## 使用
-
-```js
-browser({ action: 'tabs' })
-browser({ action: 'text', tab: '3' })
-browser({ action: 'snapshot' })              // 可交互元素清单，带 aria-ref
-browser({ action: 'click', selector: 'aria-ref=e3' })
-browser({ action: 'goto', url: 'https://example.com' })
-browser({ action: 'shot' })
+```bash
+node ~/.claude/skills/dsh-go-browse-use/cli.js '{"action":"status"}'
+node ~/.claude/skills/dsh-go-browse-use/cli.js '{"action":"goto","url":"https://...","waitUntil":"load"}'
+node ~/.claude/skills/dsh-go-browse-use/cli.js '{"action":"off"}'         # 关闭桥释放端口
 ```
 
-`snapshot` 仅返回可交互元素及其 ref。后续的 `click`、`fill`、`wait` 可直接使用 `aria-ref=eN` 定位，无需传输完整页面 HTML 或截图。
+首次命令自动起常驻 keeper 持有桥（TTL 默认 12h，`keep --ttl=30m` 可改），之后所有命令秒达热桥——扩展长轮询不断，行为对齐 DSH 插件；`off` 关闭。动作枚举、参数、挂起唤醒、导航探活等与 DSH 插件形态一致。
 
 ## 安全
 
-- 自 1.13.0 起，命令直接执行，不再弹出审批确认。
-- 扩展仅返回 Cookie 的元数据，Cookie 值保留在浏览器侧。
-- 桥接将 Cookie 以 `0600` 权限落盘，并在转发页面正文与诊断日志时进行脱敏。
-- `cookies.get` 仅返回 `{name, length, fp, domain, path, secure, httpOnly, sameSite, session, expirationDate}`，不包含 `value`。Cookie 值仅通过 `cookies.jar` 写盘，不会进入模型上下文。
-
-实现细节与 1.8.0–1.15.0 的更新记录，见 `plugin/dsh-go-browse-use-1.13.0.tgz` 内的 `README.md`。
+- Cookie 真值永不出桥接进程（0600 落盘，只回元数据）
+- 页面正文 >2KB 落盘 + 摘要路径，不进上下文（`file=true` 强制全文落盘）
+- Origin 非扩展协议（moz/chrome-extension://）一律拒绝，防网页 CSRF
+- eval/raw 等可绕脱敏的命令在设计上按每次必问处理
 
 ## License
 
